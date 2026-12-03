@@ -46,6 +46,10 @@ class UnifiedWidget(QWidget):
         self._active_request_mode = None
         self._display_bbox = None
         self._display_plate = None
+        # پس از تشخیص معتبر پلاک، آخرین فریم به همراه کادر سبز ثابت می‌ماند
+        # تا تراکنش ورود توسط اپراتور تعیین تکلیف شود.
+        self.camera_frozen = False
+        self.frozen_frame = None
         self._plate_retry_timer = QTimer(self)
         self._plate_retry_timer.setInterval(1200)
         self._plate_retry_timer.timeout.connect(self._retry_live_scan)
@@ -443,7 +447,7 @@ class UnifiedWidget(QWidget):
         print(f"Camera error: {message}")
 
     def _on_camera_frame(self, frame):
-        if frame is None:
+        if frame is None or self.camera_frozen:
             return
         self.current_frame = frame
         shown = frame
@@ -466,7 +470,8 @@ class UnifiedWidget(QWidget):
         return
 
     def _retry_live_scan(self):
-        if (self.camera_active and self.current_card and self.mode == 'entry'
+        if (self.camera_active and not self.camera_frozen
+                and self.current_card and self.mode == 'entry'
                 and not self.current_plate and self.current_frame is not None):
             self.scan_plate(self.current_frame.copy(), request_source='live')
 
@@ -497,8 +502,12 @@ class UnifiedWidget(QWidget):
         self.capture = None
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
-        self.camera_label.clear()
-        self.camera_label.setText("📷 دوربین خاموش است\\n\\nبرای شروع کلیک کنید")
+        if self.camera_frozen and self.frozen_frame is not None:
+            # هنگام توقف دوربین نیز تصویر تشخیص‌شده تا تعیین تکلیف تراکنش باقی بماند.
+            self.display_frame(self.frozen_frame)
+        else:
+            self.camera_label.clear()
+            self.camera_label.setText("📷 دوربین خاموش است\\n\\nبرای شروع کلیک کنید")
         self.status_label.setText("🟢 دوربین غیرفعال")
         self.status_label.setStyleSheet("font-size: 12px; color: #27ae60; padding: 5px;")
         return True
@@ -548,6 +557,8 @@ class UnifiedWidget(QWidget):
 
             self._request_generation += 1
             self._alpr_pending = None
+            self.camera_frozen = False
+            self.frozen_frame = None
             self._display_bbox = None
             self._display_plate = None
             self.current_plate = None
@@ -617,7 +628,7 @@ class UnifiedWidget(QWidget):
             if self.current_frame is None:
                 return
             frame = self.current_frame.copy()
-        if self.mode not in ('entry', None):
+        if self.mode not in ('entry', None) or self.camera_frozen:
             return
 
         request = {
@@ -696,15 +707,26 @@ class UnifiedWidget(QWidget):
                             "font-size: 12px; color: #27ae60; padding: 5px;"
                         )
                     try:
-                        self._display_bbox = tuple(result.bbox)
+                        self._display_bbox = tuple(int(v) for v in result.bbox)
                         self._display_plate = self.current_plate
-                        if not self.camera_active:
-                            frame = request["frame"].copy()
-                            x, y, w, h = self._display_bbox
-                            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 3)
-                            cv2.putText(frame, self.current_plate, (x, max(20, y - 10)),
-                                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-                            self.display_frame(frame)
+
+                        # همان فریمی را نگه می‌داریم که مدل روی آن پلاک را تشخیص داده؛
+                        # بنابراین تصویر و کادر سبز با نتیجه تشخیص هم‌زمان هستند.
+                        frozen = request["frame"].copy()
+                        x, y, w, h = self._display_bbox
+                        cv2.rectangle(frozen, (x, y), (x + w, y + h), (0, 255, 0), 3)
+                        cv2.putText(frozen, self.current_plate, (x, max(20, y - 10)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+                        self.camera_frozen = True
+                        self.frozen_frame = frozen.copy()
+                        self.current_frame = request["frame"].copy()
+                        self._alpr_pending = None
+                        self._plate_retry_timer.stop()
+                        self.display_frame(self.frozen_frame)
+                        self.status_label.setText(
+                            f"✅ پلاک شناسایی شد: {self.current_plate}؛ تصویر ثابت شد تا تأیید اپراتور"
+                        )
                     except Exception as draw_error:
                         print(f"Overlay error: {draw_error}")
                 else:
@@ -734,7 +756,8 @@ class UnifiedWidget(QWidget):
         self.alpr_worker = None
         pending = self._alpr_pending
         self._alpr_pending = None
-        if pending and self._request_is_current(pending):
+        if (pending and not self.camera_frozen
+                and self._request_is_current(pending)):
             QTimer.singleShot(0, lambda req=pending: self._start_alpr_request(req))
 
     # ======================== ورود دستی ========================
@@ -933,7 +956,9 @@ class UnifiedWidget(QWidget):
     # ======================== فرم ========================
 
     def clear_form(self):
-        """پاک کردن فرم"""
+        """پاک کردن فرم و آزاد کردن تصویر دوربین برای تراکنش بعدی"""
+        self.camera_frozen = False
+        self.frozen_frame = None
         self._request_generation += 1
         self._alpr_pending = None
         self._plate_retry_timer.stop()
