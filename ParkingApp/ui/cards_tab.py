@@ -12,7 +12,6 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, pyqtSignal, QTimer
 from PyQt5.QtGui import QColor, QBrush
-from rfid import RFIDIntegration
 from utils import to_shamsi
 
 class CardsTab(QWidget):
@@ -23,8 +22,16 @@ class CardsTab(QWidget):
     def __init__(self, database, rfid):
         super().__init__()
         self.db = database
-        self.rfid = None
+        # استفاده از همان نمونه RFID که MainWindow به تب ورود/خروج داده است.
+        # ساخت نمونه جدید باعث تلاش هم‌زمان برای باز کردن COM6 می‌شود.
+        self.rfid = rfid
         self.is_reading = False
+        self._rfid_registration_timeout = QTimer(self)
+        self._rfid_registration_timeout.setSingleShot(True)
+        self._rfid_registration_timeout.timeout.connect(self.stop_rfid_registration)
+        self.rfid.registration_scanned.connect(self.on_rfid_card_scanned)
+        self.rfid.reader.error_occurred.connect(self.on_rfid_error)
+        self.rfid.reader.status_changed.connect(self.on_rfid_status)
         self.init_ui()
         self.load_cards()
 
@@ -291,12 +298,14 @@ class CardsTab(QWidget):
         if self.is_reading:
             return
 
-        # بررسی اتصال RFID
+        # کارت‌خوان بین تب‌ها مشترک است؛ ابتدا خواندن ورود/خروج متوقف
+        # و سپس همان نمونه در حالت ثبت کارت فعال می‌شود.
         try:
-            self.rfid = RFIDIntegration()
-            self.rfid.card_scanned.connect(self.on_rfid_card_scanned)
-            self.rfid.reader.error_occurred.connect(self.on_rfid_error)
-            self.rfid.reader.status_changed.connect(self.on_rfid_status)
+            self.rfid.stop()
+            reader_thread = self.rfid.reader.reader_thread
+            if reader_thread and reader_thread.is_alive():
+                raise RuntimeError("کارت‌خوان هنوز در حال استفاده است؛ چند لحظه بعد دوباره تلاش کنید.")
+            self.rfid.set_mode("registration")
 
             self.is_reading = True
             self.rfid_btn.setEnabled(False)
@@ -309,7 +318,7 @@ class CardsTab(QWidget):
             self.rfid.start()
 
             # تایم‌اوت ۲۰ ثانیه
-            QTimer.singleShot(20000, self.stop_rfid_registration)
+            self._rfid_registration_timeout.start(20000)
 
         except Exception as e:
             QMessageBox.critical(self, "❌ خطا", f"خطا در اتصال به RFID:\n{str(e)}")
@@ -345,9 +354,12 @@ class CardsTab(QWidget):
     def stop_rfid_registration(self):
         """توقف فرآیند ثبت RFID"""
         self.is_reading = False
+        self._rfid_registration_timeout.stop()
         if self.rfid:
+            # بازگرداندن کارت‌خوان به حالت عادی ورود/خروج
             self.rfid.stop()
-            self.rfid = None
+            self.rfid.set_mode("entry")
+            self.rfid.start()
 
         self.rfid_btn.setEnabled(True)
         self.rfid_btn.setText("📡 ثبت با کارت‌خوان")

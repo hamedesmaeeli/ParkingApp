@@ -5,6 +5,7 @@ from .reader import RFIDReader
 
 class RFIDIntegration(QObject):
     card_scanned = pyqtSignal(str)
+    registration_scanned = pyqtSignal(str)
 
     def __init__(self, db=None, port=None, baudrate=None):
         super().__init__()
@@ -23,7 +24,10 @@ class RFIDIntegration(QObject):
 
     def on_card_detected(self, uid):
         self.last_card = uid
-        self.card_scanned.emit(uid)
+        if self.current_mode == "registration":
+            self.registration_scanned.emit(uid)
+        else:
+            self.card_scanned.emit(uid)
         print(f"📇 کارت {uid} در حالت {self.current_mode} تشخیص داده شد")
 
     def on_error(self, error):

@@ -123,6 +123,10 @@ class RFIDReader(QObject):
         """شروع خواندن مداوم کارت"""
         if self.is_running:
             return
+        # از ایجاد دو حلقه خواندن روی یک پورت جلوگیری می‌کند.
+        if self.reader_thread and self.reader_thread.is_alive():
+            self.status_changed.emit("⏳ کارت‌خوان هنوز در حال توقف است")
+            return
 
         self.is_running = True
         self.reader_thread = threading.Thread(target=self.read_loop, daemon=True)
@@ -133,5 +137,5 @@ class RFIDReader(QObject):
         """توقف خواندن مداوم کارت"""
         self.is_running = False
         if self.reader_thread and self.reader_thread.is_alive():
-            self.reader_thread.join(timeout=1)
+            self.reader_thread.join(timeout=5)
         self.status_changed.emit("⏹️ متوقف شد")
