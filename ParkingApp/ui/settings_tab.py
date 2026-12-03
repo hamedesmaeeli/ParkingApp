@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (
     QLineEdit, QPushButton, QGroupBox, QFormLayout,
     QMessageBox, QCheckBox, QFileDialog
 )
+from PyQt5.QtGui import QIntValidator
 from PyQt5.QtCore import Qt, pyqtSignal
 import sys, os
 
@@ -38,8 +39,8 @@ class SettingsTab(QWidget):
         title.setStyleSheet("font-size: 24px; font-weight: bold; color: #2c3e50; padding: 10px;")
         layout.addWidget(title)
 
-        # ===== گروه نرخ‌ها =====
-        rate_group = QGroupBox("💰 نرخ‌های پارکینگ")
+        # ===== گروه تعرفه‌های قابل ویرایش پارکینگ =====
+        rate_group = QGroupBox("💰 تعرفه‌های پارکینگ (تومان)")
         rate_group.setStyleSheet("""
             QGroupBox {
                 font-size: 16px; font-weight: bold;
@@ -50,31 +51,37 @@ class SettingsTab(QWidget):
             QGroupBox::title { left: 15px; padding: 8px 20px; background-color: #27ae60; color: white; border-radius: 5px; }
         """)
         rate_layout = QFormLayout()
-        rate_layout.setSpacing(15)
+        rate_layout.setSpacing(12)
 
-        # نرخ ساعت اول
-        self.first_hour_input = QLineEdit()
-        self.first_hour_input.setPlaceholderText("مثال: 10000")
-        self.first_hour_input.setStyleSheet("padding: 10px; border: 2px solid #ddd; border-radius: 5px; font-size: 14px;")
-        rate_layout.addRow("💵 نرخ ساعت اول (تومان):", self.first_hour_input)
+        self.tariff_inputs = {}
+        tariff_fields = [
+            ("first_half_hour_rate", "نیم ساعت اول:" , "3300"),
+            ("second_half_hour_rate", "نیم ساعت دوم:", "4900"),
+            ("third_half_hour_rate", "نیم ساعت سوم:", "3000"),
+            ("fourth_half_hour_rate", "نیم ساعت چهارم:", "3000"),
+            ("day_hour_rate", "هر ساعت اضافه (۶ تا ۲۴):", "6000"),
+            ("night_hour_rate", "هر ساعت اضافه (۰۰ تا ۶):", "2000"),
+            ("daily_rate", "هر ۲۴ ساعت کامل:", "122200"),
+        ]
+        for key, caption, default_value in tariff_fields:
+            rate_input = QLineEdit(default_value)
+            rate_input.setValidator(QIntValidator(0, 2_000_000_000, rate_input))
+            rate_input.setAlignment(Qt.AlignCenter)
+            rate_input.setMaximumWidth(180)
+            rate_input.setStyleSheet(
+                "padding: 8px; border: 1px solid #bdc3c7; border-radius: 5px; font-size: 14px;"
+            )
+            self.tariff_inputs[key] = rate_input
+            rate_layout.addRow(caption, rate_input)
 
-        # نرخ ساعت دوم به بعد
-        self.next_hours_input = QLineEdit()
-        self.next_hours_input.setPlaceholderText("مثال: 5000")
-        self.next_hours_input.setStyleSheet("padding: 10px; border: 2px solid #ddd; border-radius: 5px; font-size: 14px;")
-        rate_layout.addRow("💵 نرخ ساعت دوم به بعد (تومان):", self.next_hours_input)
-
-        # دقیقه رایگان
-        self.free_minutes_input = QLineEdit()
-        self.free_minutes_input.setPlaceholderText("مثال: 15")
-        self.free_minutes_input.setStyleSheet("padding: 10px; border: 2px solid #ddd; border-radius: 5px; font-size: 14px;")
-        rate_layout.addRow("⏱️ دقیقه رایگان:", self.free_minutes_input)
-
-        # سقف هزینه روزانه
-        self.max_daily_input = QLineEdit()
-        self.max_daily_input.setPlaceholderText("مثال: 50000")
-        self.max_daily_input.setStyleSheet("padding: 10px; border: 2px solid #ddd; border-radius: 5px; font-size: 14px;")
-        rate_layout.addRow("📊 سقف هزینه روزانه (تومان):", self.max_daily_input)
+        tariff_note = QLabel(
+            "مبالغ به تومان وارد شوند. هر بازه ناقص به‌صورت کامل محاسبه می‌شود؛ "
+            "عبور از مرز ساعت ۶ و نیمه‌شب با تعرفه هر بخش جداگانه محاسبه خواهد شد. "
+            "تغییر تعرفه پس از ذخیره، برای محاسبات بعدی اعمال می‌شود."
+        )
+        tariff_note.setWordWrap(True)
+        tariff_note.setStyleSheet("font-size: 12px; color: #7f8c8d; padding: 8px; background: #f8f9fa; border-radius: 5px;")
+        rate_layout.addRow(tariff_note)
 
         rate_group.setLayout(rate_layout)
         layout.addWidget(rate_group)
@@ -211,10 +218,8 @@ class SettingsTab(QWidget):
         # ===== راهنما =====
         help_label = QLabel(
             "💡 راهنما:\n"
-            "• نرخ ساعت اول: هزینه ساعت اول پارک\n"
-            "• نرخ ساعت دوم به بعد: هزینه هر ساعت اضافه\n"
-            "• دقیقه رایگان: مدت زمان رایگان اولیه\n"
-            "• سقف هزینه روزانه: حداکثر هزینه در یک روز\n"
+            "• تعرفه‌ها را به تومان وارد کنید و برای اعمال تغییرات، دکمه ذخیره تنظیمات را بزنید.\n"
+            "• در حال حاضر تخفیف و زمان رایگان برای خودروها اعمال نمی‌شود.\n"
             "• پشتیبان‌گیری: ایجاد نسخه پشتیبان از دیتابیس"
         )
         help_label.setStyleSheet("""
@@ -232,14 +237,23 @@ class SettingsTab(QWidget):
     def load_settings(self):
         """بارگذاری تنظیمات از دیتابیس"""
         try:
-            self.first_hour_input.setText(self.db.get_setting('first_hour_rate', '10000'))
-            self.next_hours_input.setText(self.db.get_setting('next_hours_rate', '5000'))
-            self.free_minutes_input.setText(self.db.get_setting('free_minutes', '15'))
-            self.max_daily_input.setText(self.db.get_setting('max_daily_cost', '50000'))
             self.parking_name_input.setText(self.db.get_setting('parking_name', 'پارکینگ اصلی'))
             self.max_capacity_input.setText(self.db.get_setting('max_capacity', '100'))
             self.company_name_input.setText(self.db.get_setting('company_name', 'شرکت مدیریت پارکینگ'))
             self.company_phone_input.setText(self.db.get_setting('company_phone', ''))
+
+            # تعرفه‌ها
+            tariff_defaults = {
+                'first_half_hour_rate': '3300',
+                'second_half_hour_rate': '4900',
+                'third_half_hour_rate': '3000',
+                'fourth_half_hour_rate': '3000',
+                'day_hour_rate': '6000',
+                'night_hour_rate': '2000',
+                'daily_rate': '122200',
+            }
+            for key, field in self.tariff_inputs.items():
+                field.setText(str(self.db.get_setting(key, tariff_defaults[key])))
 
             # پشتیبان‌گیری
             backup_enabled = self.db.get_setting('backup_enabled', 'true')
@@ -252,24 +266,21 @@ class SettingsTab(QWidget):
     def save_settings(self):
         """ذخیره تنظیمات"""
         try:
-            # اعتبارسنجی
-            try:
-                float(self.first_hour_input.text())
-                float(self.next_hours_input.text())
-                int(self.free_minutes_input.text())
-                float(self.max_daily_input.text())
-            except ValueError:
-                QMessageBox.warning(self, "⚠️ خطا", "لطفاً مقادیر عددی معتبر وارد کنید!")
-                return
-
-            self.db.set_setting('first_hour_rate', self.first_hour_input.text())
-            self.db.set_setting('next_hours_rate', self.next_hours_input.text())
-            self.db.set_setting('free_minutes', self.free_minutes_input.text())
-            self.db.set_setting('max_daily_cost', self.max_daily_input.text())
             self.db.set_setting('parking_name', self.parking_name_input.text())
             self.db.set_setting('max_capacity', self.max_capacity_input.text())
             self.db.set_setting('company_name', self.company_name_input.text())
             self.db.set_setting('company_phone', self.company_phone_input.text())
+
+            # اعتبارسنجی و ذخیره تعرفه‌ها
+            tariff_values = {}
+            for key, field in self.tariff_inputs.items():
+                value = field.text().strip()
+                if not value:
+                    raise ValueError("تمام فیلدهای تعرفه باید مقدار داشته باشند.")
+                tariff_values[key] = int(value)
+            for key, value in tariff_values.items():
+                self.db.set_setting(key, value)
+
             self.db.set_setting('backup_enabled', 'true' if self.backup_enabled_cb.isChecked() else 'false')
             self.db.set_setting('backup_interval_hours', self.backup_interval_input.text())
 

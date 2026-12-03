@@ -224,6 +224,14 @@ class ParkingDatabase:
         """درج تنظیمات پیش‌فرض"""
         defaults = [
             ('parking_name', 'پارکینگ اصلی', 'نام پارکینگ'),
+            # تعرفه‌های قابل ویرایش (تومان)
+            ('first_half_hour_rate', '3300', 'نیم ساعت اول'),
+            ('second_half_hour_rate', '4900', 'نیم ساعت دوم'),
+            ('third_half_hour_rate', '3000', 'نیم ساعت سوم'),
+            ('fourth_half_hour_rate', '3000', 'نیم ساعت چهارم'),
+            ('day_hour_rate', '6000', 'هر ساعت اضافه روز'),
+            ('night_hour_rate', '2000', 'هر ساعت اضافه شب'),
+            ('daily_rate', '122200', 'هر ۲۴ ساعت کامل'),
             # ===== نرخ‌های جدید =====
             ('first_hour_rate', '10000', 'نرخ ساعت اول (تومان)'),
             ('next_hours_rate', '5000', 'نرخ ساعت دوم به بعد (تومان)'),
@@ -493,6 +501,77 @@ class ParkingDatabase:
 
             return c.lastrowid
 
+    def calculate_parking_cost(self, entry_time, exit_time):
+        """محاسبه تعرفه جدید پارکینگ؛ خروجی به تومان است.
+
+        دو ساعت اول: چهار بازه نیم‌ساعته با گرد کردن هر بازه به بالا.
+        هر ۲۴ ساعت کامل: مبلغ ثابت ۱۲۲۲۰۰ تومان.
+        زمان اضافه: هر بخش از ساعت روز/شب، با تعرفه کامل همان بخش.
+        در عبور از ساعت ۰۶ یا ۲۴، بازه به دو بخش مستقل تقسیم می‌شود.
+        """
+        if isinstance(entry_time, str):
+            entry_time = datetime.fromisoformat(entry_time)
+        if isinstance(exit_time, str):
+            exit_time = datetime.fromisoformat(exit_time)
+        if exit_time <= entry_time:
+            return 0
+
+        # تعرفه‌ها از تنظیمات ذخیره‌شده خوانده می‌شوند تا تغییرات فرم
+        # تنظیمات در محاسبه هزینه خروج و هزینه تخمینی خودروهای فعال اعمال شود.
+        tariff_defaults = {
+            'first_half_hour_rate': 3300,
+            'second_half_hour_rate': 4900,
+            'third_half_hour_rate': 3000,
+            'fourth_half_hour_rate': 3000,
+            'day_hour_rate': 6000,
+            'night_hour_rate': 2000,
+            'daily_rate': 122200,
+        }
+        tariffs = {
+            key: int(self.get_setting(key, default))
+            for key, default in tariff_defaults.items()
+        }
+
+        remaining = exit_time - entry_time
+        daily_periods = remaining // timedelta(hours=24)
+        cost = int(daily_periods) * tariffs['daily_rate']
+        cursor = entry_time + daily_periods * timedelta(hours=24)
+        remaining = exit_time - cursor
+
+        # چهار نیم‌ساعت اول؛ هر بازه ناقص، کامل محاسبه می‌شود.
+        first_blocks = [
+            tariffs['first_half_hour_rate'],
+            tariffs['second_half_hour_rate'],
+            tariffs['third_half_hour_rate'],
+            tariffs['fourth_half_hour_rate'],
+        ]
+        for rate in first_blocks:
+            if cursor >= exit_time:
+                break
+            block_end = min(cursor + timedelta(minutes=30), exit_time)
+            cost += rate
+            cursor = block_end
+
+        # پس از دو ساعت: هر قطعه روز/شب که وارد آن شویم یک ساعت کامل محسوب می‌شود.
+        while cursor < exit_time:
+            hour = cursor.hour
+            if 6 <= hour < 24:
+                rate = tariffs['day_hour_rate']
+                boundary = cursor.replace(hour=23, minute=59, second=59, microsecond=999999) + timedelta(microseconds=1)
+            else:
+                rate = tariffs['night_hour_rate']
+                if hour < 6:
+                    boundary = cursor.replace(hour=6, minute=0, second=0, microsecond=0)
+                else:
+                    boundary = cursor.replace(hour=6, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            segment_end = min(cursor + timedelta(hours=1), boundary, exit_time)
+            if segment_end <= cursor:
+                segment_end = min(cursor + timedelta(hours=1), exit_time)
+            cost += rate
+            cursor = segment_end
+
+        return cost
+
     def car_exit(self, plate_number, exit_data=None):
         """ثبت خروج خودرو و محاسبه هزینه با نرخ ساعت اول و دوم"""
         if exit_data is None:
@@ -513,36 +592,10 @@ class ParkingDatabase:
             total_minutes = int(duration.total_seconds() / 60)
             total_hours = total_minutes / 60
 
-            # ===== دریافت تنظیمات نرخ‌ها =====
-            first_hour_rate = float(self.get_setting('first_hour_rate', '10000'))
-            next_hours_rate = float(self.get_setting('next_hours_rate', '5000'))
-            free_minutes = int(self.get_setting('free_minutes', '15'))
-            max_daily = float(self.get_setting('max_daily_cost', '50000'))
-
-            # ===== محاسبه هزینه =====
-            if total_minutes <= free_minutes:
-                cost = 0
-                discount_type = 'free_short_stop'
-                discount_percent = 100
-            else:
-                # ===== نرخ ساعت اول و دوم =====
-                if total_hours <= 1:
-                    # فقط ساعت اول
-                    cost = first_hour_rate
-                else:
-                    # ساعت اول + ساعات بعدی
-                    extra_hours = int(total_hours)  # تعداد ساعات کامل اضافه
-                    cost = first_hour_rate + (extra_hours * next_hours_rate)
-
-                # بررسی سقف روزانه
-                if cost > max_daily:
-                    cost = max_daily
-
-                # بررسی تخفیف‌های ویژه
-                discount_percent = self._calculate_discount(car['plate_type'])
-                discount_type = 'special' if discount_percent > 0 else 'none'
-                if discount_percent > 0:
-                    cost = cost * (1 - discount_percent / 100)
+            # تعرفه جدید برای همه خودروها بدون تخفیف و بدون زمان رایگان
+            cost = self.calculate_parking_cost(entry_time, exit_time)
+            discount_type = 'none'
+            discount_percent = 0
 
             final_cost = cost
 
@@ -622,17 +675,7 @@ class ParkingDatabase:
                 car['duration_hours'] = round(duration.total_seconds() / 3600, 1)
                 car['duration_minutes'] = int(duration.total_seconds() / 60)
 
-                hourly_rate = float(self.get_setting('hourly_rate', '5000'))
-                free_minutes = int(self.get_setting('free_minutes', '15'))
-
-                if car['duration_minutes'] > free_minutes:
-                    hours = max(1, int(car['duration_hours'] + 0.99))
-                    car['estimated_cost'] = hours * hourly_rate
-                    discount = self._calculate_discount(car.get('plate_type', 'personal'))
-                    if discount > 0:
-                        car['estimated_cost'] *= (1 - discount / 100)
-                else:
-                    car['estimated_cost'] = 0
+                car['estimated_cost'] = self.calculate_parking_cost(entry_time, datetime.now())
 
                 cars.append(car)
 
